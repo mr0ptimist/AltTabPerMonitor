@@ -35,6 +35,8 @@
 
 快捷键偏好立即生效，保存到 EXE 同目录的 `AltTabPerMonitor.ini`。退出后删除该文件可重置快捷键偏好。自启设置由 Windows 单独保存，删除程序前请先取消勾选。请避免与其他接管 Alt+Tab 的工具同时运行。
 
+计划中的改进见 [TODO · 登录自启时免重复确认管理员权限](_doc/TODO.md)。
+
 ## 与系统切换器的差异
 
 行为参考 [Windhawk Alt+Tab per monitor](https://windhawk.net/mods/alt-tab-per-monitor)。这套浮层使用系统实时缩略图，全程不注入 Explorer，不挪动或隐藏其他屏幕的窗口。
