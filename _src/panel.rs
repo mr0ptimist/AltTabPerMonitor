@@ -1,4 +1,4 @@
-use crate::desktop::Window;
+use crate::desktop::{Window, advance};
 use std::{
     ops::Range,
     ptr::{null, null_mut},
@@ -18,6 +18,9 @@ pub struct Grid {
     pub cols: usize,
     count: usize,
     capacity: usize,
+    first: usize,
+    wheel_remainder: i32,
+    header_height: i32,
     width: i32,
     height: i32,
     gap: i32,
@@ -25,44 +28,79 @@ pub struct Grid {
 }
 
 impl Grid {
-    pub fn new(work: RECT, dpi: i32, count: usize) -> Self {
+    pub fn new(work: RECT, dpi: i32, count: usize, all_screens: bool) -> Self {
         let w = work.right - work.left;
         let h = work.bottom - work.top;
         let dpi = dpi.min(w * 96 / 340).min(h * 96 / 295).max(1);
         let px = |n| (n * dpi + 48) / 96;
         let (width, height, gap) = (px(276), px(190), px(10));
+        let header_height = if all_screens { px(32) } else { 0 };
         let max_cols = ((w * 9 / 10 - 3 * gap) / (width + gap)).clamp(1, 6) as usize;
-        let max_rows = ((h * 9 / 10 - 3 * gap - px(32)) / (height + gap)).clamp(1, 4) as usize;
+        let max_rows = ((h * 9 / 10 - 3 * gap - header_height) / (height + gap)).clamp(1, 4) as usize;
         let rows = count.div_ceil(max_cols).min(max_rows);
         let cols = count.div_ceil(rows).min(max_cols);
         let used_w = cols as i32 * (width + gap) + 3 * gap;
-        let used_h = rows as i32 * (height + gap) + 3 * gap + px(32);
+        let used_h = rows as i32 * (height + gap) + 3 * gap + header_height;
         let left = work.left + (w - used_w) / 2;
         let top = work.top + (h - used_h) / 2;
         let bounds = RECT { left, top, right: left + used_w, bottom: top + used_h };
-        Self { bounds, cols, capacity: cols * rows, count, width, height, gap, dpi }
+        Self {
+            bounds,
+            cols,
+            capacity: cols * rows,
+            count,
+            width,
+            height,
+            gap,
+            dpi,
+            first: 0,
+            wheel_remainder: 0,
+            header_height,
+        }
     }
 
     fn px(&self, n: i32) -> i32 {
         (n * self.dpi + 48) / 96
     }
 
-    pub fn page(&self, index: usize) -> Range<usize> {
-        let first = index / self.capacity * self.capacity;
-        first..(first + self.capacity).min(self.count)
+    pub fn page(&self) -> Range<usize> {
+        self.first..(self.first + self.capacity).min(self.count)
+    }
+
+    pub fn reveal(&mut self, index: usize) {
+        let row_start = index / self.cols * self.cols;
+        if index < self.first {
+            self.first = row_start;
+        } else if index >= self.first + self.capacity {
+            self.first = row_start + self.cols - self.capacity;
+        }
+    }
+
+    pub fn scroll(&mut self, selected: usize, delta: i16) -> usize {
+        self.wheel_remainder -= i32::from(delta);
+        let ticks = self.wheel_remainder / WHEEL_DELTA as i32;
+        self.wheel_remainder %= WHEEL_DELTA as i32;
+        if self.count <= self.capacity {
+            return advance(selected, self.count, ticks as isize);
+        }
+        let slot = selected - self.first;
+        let last = (self.count - self.capacity).div_ceil(self.cols);
+        let row = (self.first / self.cols).saturating_add_signed(ticks as isize).min(last);
+        self.first = row * self.cols;
+        (self.first + slot).min(self.count - 1)
     }
 
     pub fn card(&self, index: usize) -> RECT {
         let col = index % self.cols;
-        let row = index % self.capacity / self.cols;
+        let row = (index - self.first) / self.cols;
         let empty = self.cols - self.cols.min(self.count - (index - col));
         let left = self.gap * 2 + (2 * col + empty) as i32 * (self.width + self.gap) / 2;
-        let top = self.gap * 2 + self.px(32) + row as i32 * (self.height + self.gap);
+        let top = self.gap * 2 + self.header_height + row as i32 * (self.height + self.gap);
         RECT { left, top, right: left + self.width, bottom: top + self.height }
     }
 
-    pub fn hit(&self, index: usize, x: i32, y: i32) -> Option<usize> {
-        self.page(index).find(|&i| {
+    pub fn hit(&self, x: i32, y: i32) -> Option<usize> {
+        self.page().find(|&i| {
             let r = self.card(i);
             x >= r.left && x < r.right && y >= r.top && y < r.bottom
         })
@@ -80,16 +118,18 @@ impl Drop for Thumbnail {
 }
 
 impl Thumbnail {
-    fn new(panel: HWND, source: HWND, rect: RECT) -> Option<Self> {
+    fn new(panel: HWND, source: HWND) -> Option<Self> {
         unsafe {
             let mut id = 0;
-            if DwmRegisterThumbnail(panel, source, &mut id) < 0 {
-                return None;
-            }
-            let thumb = Self(id);
+            (DwmRegisterThumbnail(panel, source, &mut id) >= 0).then(|| Self(id))
+        }
+    }
+
+    fn position(&self, rect: RECT) -> bool {
+        unsafe {
             let mut size = SIZE::default();
-            if DwmQueryThumbnailSourceSize(id, &mut size) < 0 || size.cx <= 0 || size.cy <= 0 {
-                return None;
+            if DwmQueryThumbnailSourceSize(self.0, &mut size) < 0 || size.cx <= 0 || size.cy <= 0 {
+                return false;
             }
             let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
             let scale = (w as f64 / size.cx as f64).min(h as f64 / size.cy as f64).min(1.0);
@@ -101,7 +141,7 @@ impl Thumbnail {
                 fVisible: 1,
                 ..Default::default()
             };
-            (DwmUpdateThumbnailProperties(id, &properties) >= 0).then_some(thumb)
+            DwmUpdateThumbnailProperties(self.0, &properties) >= 0
         }
     }
 }
@@ -159,24 +199,30 @@ impl Panel {
         Self { page: 0..0, previews: Vec::new(), light: light_theme() }
     }
 
-    pub fn refresh(&mut self, hwnd: HWND, grid: &Grid, windows: &[Window], selected: usize) {
-        let page = grid.page(selected);
+    pub fn refresh(&mut self, hwnd: HWND, grid: &Grid, windows: &[Window]) {
+        let page = grid.page();
         if self.page != page {
-            self.previews.clear();
-            self.page = page.clone();
-            for i in page {
+            let mut shown = Vec::with_capacity(page.len());
+            for i in page.clone() {
                 let mut rect = inset(grid.card(i), grid.px(12), grid.px(12));
                 rect.top += grid.px(28);
-                let source = windows[i].hwnd;
-                self.previews.push((icon(source), Thumbnail::new(hwnd, source, rect)));
+                let (app_icon, thumb) = if self.page.contains(&i) {
+                    std::mem::take(&mut self.previews[i - self.page.start])
+                } else {
+                    let source = windows[i].hwnd;
+                    (icon(source), Thumbnail::new(hwnd, source))
+                };
+                shown.push((app_icon, thumb.filter(|t| t.position(rect))));
             }
+            self.previews = shown;
+            self.page = page;
         }
         unsafe {
             InvalidateRect(hwnd, null(), 0);
         }
     }
 
-    pub fn paint(&self, hwnd: HWND, grid: &Grid, windows: &[Window], selected: usize, local: bool) {
+    pub fn paint(&self, hwnd: HWND, grid: &Grid, windows: &[Window], selected: usize) {
         unsafe {
             let mut ps = PAINTSTRUCT::default();
             let dest = BeginPaint(hwnd, &mut ps);
@@ -209,34 +255,32 @@ impl Panel {
             SelectObject(dc, GetStockObject(NULL_PEN));
             SelectObject(dc, GetStockObject(DC_BRUSH));
             SetBkMode(dc, TRANSPARENT as _);
-            let [bg, card, focus, accent, title, muted]: [u32; 6] = if self.light {
-                [0xf5f5f5, 0xffffff, 0xe3f2fd, 0x2962ff, 0x1e1e2e, 0x616161]
+            let [bg, card, focus, accent, title]: [u32; 5] = if self.light {
+                [0xf5f5f5, 0xffffff, 0xe3f2fd, 0x2962ff, 0x1e1e2e]
             } else {
-                [0x161b22, 0x21262d, 0x1c314f, 0x58a6ff, 0xe6edf3, 0x8b949e]
+                [0x161b22, 0x21262d, 0x1c314f, 0x58a6ff, 0xe6edf3]
             };
             let color = |rgb: u32| rgb.swap_bytes() >> 8;
             let fill = |r: RECT, rgb, radius| {
                 SetDCBrushColor(dc, color(rgb));
                 RoundRect(dc, r.left, r.top, r.right + 1, r.bottom + 1, radius, radius);
             };
-            let text = |s: &[u16], mut r: RECT, rgb, align| {
-                SetTextColor(dc, color(rgb));
+            SetTextColor(dc, color(title));
+            let text = |s: &[u16], mut r: RECT| {
                 DrawTextW(
                     dc,
                     s.as_ptr(),
                     s.len() as _,
                     &mut r,
-                    align | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS | DT_SINGLELINE,
+                    DT_LEFT | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS | DT_SINGLELINE,
                 );
             };
             fill(rect, bg, 0);
-            let mut header = inset(rect, 2 * grid.gap, 0);
-            header.bottom = px(50);
-            if !local {
-                text(&"所有屏幕".encode_utf16().collect::<Vec<_>>(), header, title, DT_LEFT);
+            if grid.header_height > 0 {
+                let mut header = inset(rect, 2 * grid.gap, 0);
+                header.bottom = px(50);
+                text(&"所有屏幕".encode_utf16().collect::<Vec<_>>(), header);
             }
-            let counter = format!("{} / {}", selected + 1, windows.len());
-            text(&counter.encode_utf16().collect::<Vec<_>>(), header, muted, DT_RIGHT);
             for (i, &(app_icon, ref thumb)) in self.page.clone().zip(&self.previews) {
                 let r = grid.card(i);
                 if i == selected {
@@ -259,7 +303,7 @@ impl Panel {
                     DI_NORMAL,
                 );
                 label.left += px(26);
-                text(&windows[i].title, label, title, DT_LEFT);
+                text(&windows[i].title, label);
                 if thumb.is_none() {
                     DrawIconEx(
                         dc,

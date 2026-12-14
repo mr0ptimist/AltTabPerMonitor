@@ -12,7 +12,7 @@ mod tray;
 mod windows;
 
 use desktop::{Profile, Window, advance, start_index};
-use input::Keyboard;
+use input::Input;
 use panel::{Grid, Panel};
 use std::{
     io,
@@ -59,14 +59,25 @@ impl Session {
             let monitor = MonitorFromRect(&work, MONITOR_DEFAULTTONEAREST);
             GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy);
         }
-        let grid = Grid::new(work, dpi as i32, windows.len());
+        let grid = Grid::new(work, dpi as i32, windows.len(), filter.is_none());
         Some(Self { original, filter, windows, grid, selected, preview: None })
     }
 
     fn step(&mut self, hwnd: HWND, delta: isize) {
         self.selected = advance(self.selected, self.windows.len(), delta);
         if let Some(panel) = &mut self.preview {
-            panel.refresh(hwnd, &self.grid, &self.windows, self.selected);
+            self.grid.reveal(self.selected);
+            panel.refresh(hwnd, &self.grid, &self.windows);
+        }
+    }
+
+    fn scroll(&mut self, hwnd: HWND, delta: i16) {
+        if let Some(panel) = &mut self.preview {
+            let next = self.grid.scroll(self.selected, delta);
+            if self.selected != next {
+                self.selected = next;
+                panel.refresh(hwnd, &self.grid, &self.windows);
+            }
         }
     }
 
@@ -83,7 +94,8 @@ impl Session {
                 r.bottom - r.top,
                 SWP_NOACTIVATE,
             );
-            preview.refresh(hwnd, &self.grid, &self.windows, self.selected);
+            self.grid.reveal(self.selected);
+            preview.refresh(hwnd, &self.grid, &self.windows);
             self.preview = Some(preview);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             InvalidateRect(hwnd, null(), 0);
@@ -126,13 +138,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 
 fn message_loop(hwnd: HWND) -> io::Result<()> {
     let mut tray = tray::Tray::new(hwnd)?;
-    let mut keyboard = Some(Keyboard::start(hwnd)?);
+    let mut input = Some(Input::start(hwnd)?);
     let mut session: Option<Session> = None;
     let mut msg = MSG::default();
     unsafe {
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             match msg.message {
-                input::STEP if keyboard.is_some() => {
+                input::STEP if input.is_some() => {
                     let delta = msg.lParam.signum();
                     if let Some(s) = &mut session {
                         s.step(hwnd, delta);
@@ -165,11 +177,16 @@ fn message_loop(hwnd: HWND) -> io::Result<()> {
                         }
                     }
                 }
+                WM_MOUSEWHEEL if msg.hwnd == hwnd => {
+                    if let Some(s) = &mut session {
+                        s.scroll(hwnd, (msg.wParam >> 16) as i16);
+                    }
+                }
                 WM_LBUTTONUP => {
                     if let Some(s) = &mut session {
                         let x = msg.lParam as i16 as i32;
                         let y = (msg.lParam >> 16) as i16 as i32;
-                        if let Some(i) = s.grid.hit(s.selected, x, y) {
+                        if let Some(i) = s.grid.hit(x, y) {
                             s.selected = i;
                             finish(hwnd, &mut session, true);
                         }
@@ -179,17 +196,17 @@ fn message_loop(hwnd: HWND) -> io::Result<()> {
                     if let Some(s) = &session
                         && let Some(panel) = &s.preview
                     {
-                        panel.paint(hwnd, &s.grid, &s.windows, s.selected, s.filter.is_some());
+                        panel.paint(hwnd, &s.grid, &s.windows, s.selected);
                     } else {
                         ValidateRect(hwnd, null());
                     }
                 }
                 MENU => {
                     finish(hwnd, &mut session, false);
-                    match tray.menu(keyboard.is_none()) {
+                    match tray.menu(input.is_none()) {
                         tray::EXIT => break,
                         tray::PAUSE => {
-                            keyboard = if keyboard.is_some() { None } else { Some(Keyboard::start(hwnd)?) };
+                            input = if input.is_some() { None } else { Some(Input::start(hwnd)?) };
                         }
                         _ => {}
                     }
@@ -198,6 +215,9 @@ fn message_loop(hwnd: HWND) -> io::Result<()> {
                 _ => {
                     DispatchMessageW(&msg);
                 }
+            }
+            if let Some(input) = &mut input {
+                input.watch_wheel(session.as_ref().is_some_and(|s| s.preview.is_some()));
             }
         }
     }

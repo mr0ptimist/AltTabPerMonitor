@@ -115,11 +115,11 @@ fn preview() {
         session.windows =
             Window::list(filter, a.0).into_iter().filter(|w| [a.0, b.0, c.0].contains(&w.hwnd)).collect();
         assert_eq!(session.windows.len(), 3);
-        session.grid = Grid::new(work, GetDpiForWindow(host.0) as i32, 3);
+        session.grid = Grid::new(work, GetDpiForWindow(host.0) as i32, 3, false);
         session.selected = 1;
         session.show(host.0);
         let panel = session.preview.as_ref().unwrap();
-        panel.paint(host.0, &session.grid, &session.windows, session.selected, true);
+        panel.paint(host.0, &session.grid, &session.windows, session.selected);
         DwmFlush();
         sleep(Duration::from_millis(950));
         drop(session);

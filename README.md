@@ -1,6 +1,10 @@
 # 按屏切换窗口
 
-独立的 Windows x64 托盘工具，用 Rust 调用 Win32 和 DWM。双击 [AltTabPerMonitor.exe](_generate/target/release/AltTabPerMonitor.exe) 即可运行。无需安装 AHK、Windhawk 或 Rust 运行环境，也不会添加开机启动项。
+让 Alt+Tab 只显示鼠标所在屏幕的窗口，按 Win+Alt+Tab 随时查看所有屏幕。支持实时缩略图和鼠标滚轮浏览。
+
+**[下载 AltTabPerMonitor.exe（Windows x64）](https://github.com/mr0ptimist/AltTabPerMonitor/releases/latest/download/AltTabPerMonitor.exe)** · [版本说明与校验值](https://github.com/mr0ptimist/AltTabPerMonitor/releases/latest)
+
+双击 EXE 即可运行。程序常驻系统托盘，无需安装 AHK、Windhawk 或 Rust 运行环境，也不会添加开机启动项。
 
 如需使用 ToolsPlay，把本仓库根目录添加到启动器的工具源，即可在 Personal 分组中找到「按屏切换窗口」。
 
@@ -8,13 +12,16 @@
 | --- | --- |
 | Alt+Tab | 在鼠标所在屏切换，只显示该屏窗口 |
 | Win+Alt+Tab | 浮层显示在主屏，列出当前桌面所有屏幕的窗口 |
-| 按住 Alt，继续按 Tab 或 Shift+Tab | 正向或反向循环，窗口多时自动翻页 |
+| 按住 Alt，继续按 Tab 或 Shift+Tab | 正向或反向循环，自动滚动到选中窗口 |
+| 浮层出现后保持按住 Alt，滚动鼠标滚轮 | 一屏能放下时逐个切换，放不下时逐行滚动。向下看后面的窗口，向上返回 |
 | 方向键 | 在缩略图之间移动选择 |
 | 松开 Alt、按 Enter 或点击缩略图 | 激活选中的窗口 |
 | Esc | 放弃本次切换 |
 | Ctrl+Alt+Tab | 交给 Windows 处理 |
 
 轻按直接切换。按住约 100 毫秒后显示预览。第一次按 Tab 时固定屏幕和窗口顺序，途中移动鼠标不会重新排列。如果焦点在另一屏，正向切换从本屏最前面的窗口开始。鼠标所在屏没有窗口时保持原焦点。
+
+无需把鼠标移到浮层上。逐行滚动时选中框尽量留在原位置，滚到首尾就停。松开 Alt 会切到选中的窗口，也可以直接点击缩略图。浮层关闭后，滚轮恢复原来的作用。
 
 ## 调整与退出
 
@@ -42,4 +49,4 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-在双屏交互桌面运行 `cargo test --locked -- --ignored --test-threads=1` 可额外检查窗口过滤和浮层显示。测试只创建临时样例窗口，不发送全局快捷键。
+构建产物位于 `_generate/target/release/AltTabPerMonitor.exe`。在双屏交互桌面运行 `cargo test --locked -- --ignored --test-threads=1` 可额外检查窗口过滤和浮层显示。测试只创建临时样例窗口，不发送全局快捷键。

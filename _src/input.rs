@@ -14,6 +14,7 @@ use windows_sys::Win32::{
 pub const STEP: u32 = WM_APP + 1;
 pub const NAVIGATE: u32 = WM_APP + 2;
 pub const FINISH: u32 = WM_APP + 3;
+const WATCH_WHEEL: u32 = WM_APP + 7;
 
 thread_local! {
     static TARGET: Cell<HWND> = const { Cell::new(null_mut()) };
@@ -142,9 +143,26 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     }
 }
 
-pub struct Keyboard(u32, Option<thread::JoinHandle<()>>);
+unsafe extern "system" fn wheel_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if code == HC_ACTION as i32 && wp == WM_MOUSEWHEEL as usize && KEYS.get().switching {
+            let target = TARGET.get();
+            let data = (*(lp as *const MSLLHOOKSTRUCT)).mouseData;
+            if IsWindowVisible(target) != 0 && PostMessageW(target, WM_MOUSEWHEEL, data as _, 0) != 0 {
+                return 1;
+            }
+        }
+        CallNextHookEx(null_mut(), code, wp, lp)
+    }
+}
 
-impl Keyboard {
+pub struct Input {
+    id: u32,
+    worker: Option<thread::JoinHandle<()>>,
+    watching_wheel: bool,
+}
+
+impl Input {
     pub fn start(hwnd: HWND) -> io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel(1);
         let handle = hwnd as usize;
@@ -152,27 +170,47 @@ impl Keyboard {
             TARGET.set(handle as HWND);
             let mut msg = MSG::default();
             PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
-            let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), GetModuleHandleW(null()), 0);
+            let module = GetModuleHandleW(null());
+            let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), module, 0);
             if keyboard.is_null() {
                 let _ = tx.send(Err(io::Error::last_os_error()));
                 return;
             }
+            let mut wheel: HHOOK = null_mut();
             if tx.send(Ok(GetCurrentThreadId())).is_ok() {
                 while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-                    DispatchMessageW(&msg);
+                    if msg.message != WATCH_WHEEL {
+                        DispatchMessageW(&msg);
+                    } else if msg.wParam != 0 && wheel.is_null() {
+                        wheel = SetWindowsHookExW(WH_MOUSE_LL, Some(wheel_hook), module, 0);
+                    } else if msg.wParam == 0 && !wheel.is_null() {
+                        UnhookWindowsHookEx(wheel);
+                        wheel = null_mut();
+                    }
                 }
+            }
+            if !wheel.is_null() {
+                UnhookWindowsHookEx(wheel);
             }
             UnhookWindowsHookEx(keyboard);
         })?;
         let id = rx.recv().map_err(io::Error::other)??;
-        Ok(Self(id, Some(worker)))
+        Ok(Self { id, worker: Some(worker), watching_wheel: false })
+    }
+
+    pub fn watch_wheel(&mut self, visible: bool) {
+        if self.watching_wheel != visible
+            && unsafe { PostThreadMessageW(self.id, WATCH_WHEEL, visible as _, 0) } != 0
+        {
+            self.watching_wheel = visible;
+        }
     }
 }
 
-impl Drop for Keyboard {
+impl Drop for Input {
     fn drop(&mut self) {
-        if unsafe { PostThreadMessageW(self.0, WM_QUIT, 0, 0) } != 0
-            && let Some(worker) = self.1.take()
+        if unsafe { PostThreadMessageW(self.id, WM_QUIT, 0, 0) } != 0
+            && let Some(worker) = self.worker.take()
         {
             let _ = worker.join();
         }

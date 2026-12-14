@@ -41,25 +41,63 @@ fn centered_on_negative_coordinates_with_every_card_reachable() {
     let work = RECT { left: -2560, top: -100, right: 0, bottom: 1300 };
     for dpi in [96, 144, 192] {
         for count in [1, 2, 7, 19, 103] {
-            let grid = Grid::new(work, dpi, count);
+            let mut grid = Grid::new(work, dpi, count, false);
             let r = grid.bounds;
             assert!(r.left >= work.left && r.right <= work.right);
             assert!(r.top >= work.top && r.bottom <= work.bottom);
             assert!((r.left + r.right - work.left - work.right).abs() <= 1);
             assert!((r.top + r.bottom - work.top - work.bottom).abs() <= 1);
             for index in 0..count {
-                let page = grid.page(index);
+                grid.reveal(index);
+                let page = grid.page();
                 assert!(page.contains(&index) && page.end <= count);
                 let card = grid.card(index);
                 assert!(card.left >= 0 && card.right <= r.right - r.left);
                 assert!(card.top >= 0 && card.bottom <= r.bottom - r.top);
-                assert_eq!(
-                    grid.hit(index, (card.left + card.right) / 2, (card.top + card.bottom) / 2),
-                    Some(index)
-                );
+                assert_eq!(grid.hit((card.left + card.right) / 2, (card.top + card.bottom) / 2), Some(index));
             }
         }
     }
+}
+
+#[test]
+fn wheel_scrolls_rows_with_clamped_ends_and_clickable_thumbnails() {
+    let work = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+    let mut grid = Grid::new(work, 96, 53, false);
+    let rows = grid.page().len() / grid.cols;
+    assert!(rows > 1 && grid.page().end < 53);
+    let first = grid.card(1);
+    assert_eq!(first.top, grid.card(0).left);
+    assert_eq!(grid.scroll(1, 120), 1);
+    let next = grid.scroll(1, -120);
+    assert_eq!(next, 1 + grid.cols);
+    assert_eq!(grid.page().start, grid.cols);
+    assert_eq!(grid.hit(first.left + 4, first.top + 4), Some(next));
+    let later = grid.scroll(next, -240);
+    assert_eq!(later, 1 + 3 * grid.cols);
+    assert_eq!(grid.scroll(later, 360), 1);
+    assert_eq!(grid.page().start, 0);
+    let last = grid.scroll(grid.page().end - 1, -12000);
+    assert_eq!(last, 52);
+    assert_eq!(grid.page().end, 53);
+    assert_eq!(grid.scroll(last, -120), last);
+    let card = grid.card(last);
+    assert_eq!(grid.hit(card.left + 1, card.top + 1), Some(last));
+    grid.reveal(0);
+    assert_eq!(grid.page().start, 0);
+}
+
+#[test]
+fn wheel_accumulates_fractional_ticks_and_steps_when_everything_fits() {
+    let work = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+    let mut grid = Grid::new(work, 96, 3, false);
+    assert_eq!(grid.scroll(1, -45), 1);
+    assert_eq!(grid.scroll(1, -75), 2);
+    assert_eq!(grid.scroll(2, -120), 0);
+    assert_eq!(grid.scroll(0, 120), 2);
+    let all = Grid::new(work, 96, 3, true);
+    assert!(all.card(0).top > grid.card(0).top);
+    assert_eq!(grid.card(0).top, grid.card(0).left);
 }
 
 #[test]
