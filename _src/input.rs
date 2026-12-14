@@ -1,0 +1,180 @@
+use std::{
+    cell::Cell,
+    io,
+    ptr::{null, null_mut},
+    sync::mpsc,
+    thread,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+pub const STEP: u32 = WM_APP + 1;
+pub const NAVIGATE: u32 = WM_APP + 2;
+pub const FINISH: u32 = WM_APP + 3;
+
+thread_local! {
+    static TARGET: Cell<HWND> = const { Cell::new(null_mut()) };
+    static KEYS: Cell<Shortcuts> = Cell::new(Shortcuts::default());
+}
+
+pub fn down(key: u16) -> bool {
+    unsafe { GetAsyncKeyState(key as i32) < 0 }
+}
+
+fn suppress_menu() {
+    let pair = [0, KEYEVENTF_KEYUP].map(|flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: 0xe8, // 未分配的虚键，避免系统把被拦截的组合键当成单按 Alt 或 Win。
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    });
+    unsafe {
+        SendInput(2, pair.as_ptr(), size_of::<INPUT>() as _);
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    Pass,
+    Swallow,
+    Step(bool, isize),
+    Navigate(u16),
+    Cancel,
+    Confirm,
+    Release,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Shortcuts {
+    switching: bool,
+    swallowed: u64,
+}
+
+impl Shortcuts {
+    pub fn route(&mut self, key: u16, flags: u32, pressed: impl Fn(u16) -> bool) -> Action {
+        let up = flags & LLKHF_UP != 0;
+        if matches!(key, VK_LMENU | VK_RMENU | VK_MENU) {
+            if up
+                && self.switching
+                && !(key == VK_LMENU && pressed(VK_RMENU) || key == VK_RMENU && pressed(VK_LMENU))
+            {
+                self.switching = false;
+                return Action::Release;
+            }
+            return Action::Pass;
+        }
+        if !matches!(key, VK_TAB | VK_ESCAPE | VK_RETURN | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) {
+            return Action::Pass;
+        }
+        let bit = 1u64 << key;
+        if up {
+            if self.swallowed & bit == 0 {
+                return Action::Pass;
+            }
+            self.swallowed &= !bit;
+            return Action::Swallow;
+        }
+        if flags & LLKHF_ALTDOWN == 0 || pressed(VK_CONTROL) {
+            return Action::Pass;
+        }
+        let action = match key {
+            VK_TAB => {
+                self.switching = true;
+                Action::Step(pressed(VK_LWIN) || pressed(VK_RWIN), if pressed(VK_SHIFT) { -1 } else { 1 })
+            }
+            _ if !self.switching => return Action::Pass,
+            VK_RETURN | VK_ESCAPE => {
+                self.switching = false;
+                if key == VK_RETURN { Action::Confirm } else { Action::Cancel }
+            }
+            _ => Action::Navigate(key),
+        };
+        self.swallowed |= bit;
+        action
+    }
+}
+
+fn intercept(key: u16, flags: u32) -> bool {
+    let mut keys = KEYS.get();
+    let started = keys.switching;
+    let action = keys.route(key, flags, down);
+    KEYS.set(keys);
+    let post = |message, param, delta| unsafe { PostMessageW(TARGET.get(), message, param, delta) != 0 };
+    match action {
+        Action::Pass => false,
+        Action::Swallow => true,
+        Action::Step(win, delta) => {
+            if !post(STEP, win as usize, delta) {
+                KEYS.set(Shortcuts::default());
+                return false;
+            }
+            if !started {
+                suppress_menu();
+            }
+            true
+        }
+        Action::Navigate(k) => post(NAVIGATE, k as usize, 0),
+        Action::Cancel => post(FINISH, 0, 0),
+        Action::Confirm => post(FINISH, 1, 0),
+        Action::Release => {
+            post(FINISH, 1, 0);
+            false
+        }
+    }
+}
+
+unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if code == HC_ACTION as i32 {
+            let event = &*(lp as *const KBDLLHOOKSTRUCT);
+            if intercept(event.vkCode as u16, event.flags) {
+                return 1;
+            }
+        }
+        CallNextHookEx(null_mut(), code, wp, lp)
+    }
+}
+
+pub struct Keyboard(u32, Option<thread::JoinHandle<()>>);
+
+impl Keyboard {
+    pub fn start(hwnd: HWND) -> io::Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let handle = hwnd as usize;
+        let worker = thread::Builder::new().spawn(move || unsafe {
+            TARGET.set(handle as HWND);
+            let mut msg = MSG::default();
+            PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+            let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), GetModuleHandleW(null()), 0);
+            if keyboard.is_null() {
+                let _ = tx.send(Err(io::Error::last_os_error()));
+                return;
+            }
+            if tx.send(Ok(GetCurrentThreadId())).is_ok() {
+                while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                    DispatchMessageW(&msg);
+                }
+            }
+            UnhookWindowsHookEx(keyboard);
+        })?;
+        let id = rx.recv().map_err(io::Error::other)??;
+        Ok(Self(id, Some(worker)))
+    }
+}
+
+impl Drop for Keyboard {
+    fn drop(&mut self) {
+        if unsafe { PostThreadMessageW(self.0, WM_QUIT, 0, 0) } != 0
+            && let Some(worker) = self.1.take()
+        {
+            let _ = worker.join();
+        }
+    }
+}

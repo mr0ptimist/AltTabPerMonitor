@@ -1,0 +1,285 @@
+use crate::desktop::Window;
+use std::{
+    ops::Range,
+    ptr::{null, null_mut},
+};
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        System::Registry::*,
+        UI::{Controls::*, WindowsAndMessaging::*},
+    },
+    core::w,
+};
+
+pub struct Grid {
+    pub bounds: RECT,
+    pub cols: usize,
+    count: usize,
+    capacity: usize,
+    width: i32,
+    height: i32,
+    gap: i32,
+    dpi: i32,
+}
+
+impl Grid {
+    pub fn new(work: RECT, dpi: i32, count: usize) -> Self {
+        let w = work.right - work.left;
+        let h = work.bottom - work.top;
+        let dpi = dpi.min(w * 96 / 340).min(h * 96 / 295).max(1);
+        let px = |n| (n * dpi + 48) / 96;
+        let (width, height, gap) = (px(276), px(190), px(10));
+        let max_cols = ((w * 9 / 10 - 3 * gap) / (width + gap)).clamp(1, 6) as usize;
+        let max_rows = ((h * 9 / 10 - 3 * gap - px(32)) / (height + gap)).clamp(1, 4) as usize;
+        let rows = count.div_ceil(max_cols).min(max_rows);
+        let cols = count.div_ceil(rows).min(max_cols);
+        let used_w = cols as i32 * (width + gap) + 3 * gap;
+        let used_h = rows as i32 * (height + gap) + 3 * gap + px(32);
+        let left = work.left + (w - used_w) / 2;
+        let top = work.top + (h - used_h) / 2;
+        let bounds = RECT { left, top, right: left + used_w, bottom: top + used_h };
+        Self { bounds, cols, capacity: cols * rows, count, width, height, gap, dpi }
+    }
+
+    fn px(&self, n: i32) -> i32 {
+        (n * self.dpi + 48) / 96
+    }
+
+    pub fn page(&self, index: usize) -> Range<usize> {
+        let first = index / self.capacity * self.capacity;
+        first..(first + self.capacity).min(self.count)
+    }
+
+    pub fn card(&self, index: usize) -> RECT {
+        let col = index % self.cols;
+        let row = index % self.capacity / self.cols;
+        let empty = self.cols - self.cols.min(self.count - (index - col));
+        let left = self.gap * 2 + (2 * col + empty) as i32 * (self.width + self.gap) / 2;
+        let top = self.gap * 2 + self.px(32) + row as i32 * (self.height + self.gap);
+        RECT { left, top, right: left + self.width, bottom: top + self.height }
+    }
+
+    pub fn hit(&self, index: usize, x: i32, y: i32) -> Option<usize> {
+        self.page(index).find(|&i| {
+            let r = self.card(i);
+            x >= r.left && x < r.right && y >= r.top && y < r.bottom
+        })
+    }
+}
+
+struct Thumbnail(isize);
+
+impl Drop for Thumbnail {
+    fn drop(&mut self) {
+        unsafe {
+            DwmUnregisterThumbnail(self.0);
+        }
+    }
+}
+
+impl Thumbnail {
+    fn new(panel: HWND, source: HWND, rect: RECT) -> Option<Self> {
+        unsafe {
+            let mut id = 0;
+            if DwmRegisterThumbnail(panel, source, &mut id) < 0 {
+                return None;
+            }
+            let thumb = Self(id);
+            let mut size = SIZE::default();
+            if DwmQueryThumbnailSourceSize(id, &mut size) < 0 || size.cx <= 0 || size.cy <= 0 {
+                return None;
+            }
+            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+            let scale = (w as f64 / size.cx as f64).min(h as f64 / size.cy as f64).min(1.0);
+            let x = (w - (size.cx as f64 * scale).round() as i32) / 2;
+            let y = (h - (size.cy as f64 * scale).round() as i32) / 2;
+            let properties = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE,
+                rcDestination: inset(rect, x, y),
+                fVisible: 1,
+                ..Default::default()
+            };
+            (DwmUpdateThumbnailProperties(id, &properties) >= 0).then_some(thumb)
+        }
+    }
+}
+
+fn inset(r: RECT, x: i32, y: i32) -> RECT {
+    RECT { left: r.left + x, top: r.top + y, right: r.right - x, bottom: r.bottom - y }
+}
+
+fn icon(hwnd: HWND) -> HICON {
+    unsafe {
+        let mut result = 0;
+        SendMessageTimeoutW(
+            hwnd,
+            WM_GETICON,
+            ICON_SMALL2 as _,
+            0,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            8,
+            &mut result,
+        );
+        if result == 0 {
+            result = GetClassLongPtrW(hwnd, GCLP_HICONSM);
+        }
+        if result == 0 {
+            result = GetClassLongPtrW(hwnd, GCLP_HICON);
+        }
+        if result == 0 { LoadIconW(null_mut(), IDI_APPLICATION) } else { result as HICON }
+    }
+}
+
+fn light_theme() -> bool {
+    let mut light = 0u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&raw mut light).cast(),
+            &mut 4,
+        );
+    }
+    light != 0
+}
+
+pub struct Panel {
+    page: Range<usize>,
+    previews: Vec<(HICON, Option<Thumbnail>)>,
+    light: bool,
+}
+
+impl Panel {
+    pub fn new() -> Self {
+        Self { page: 0..0, previews: Vec::new(), light: light_theme() }
+    }
+
+    pub fn refresh(&mut self, hwnd: HWND, grid: &Grid, windows: &[Window], selected: usize) {
+        let page = grid.page(selected);
+        if self.page != page {
+            self.previews.clear();
+            self.page = page.clone();
+            for i in page {
+                let mut rect = inset(grid.card(i), grid.px(12), grid.px(12));
+                rect.top += grid.px(28);
+                let source = windows[i].hwnd;
+                self.previews.push((icon(source), Thumbnail::new(hwnd, source, rect)));
+            }
+        }
+        unsafe {
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    pub fn paint(&self, hwnd: HWND, grid: &Grid, windows: &[Window], selected: usize, local: bool) {
+        unsafe {
+            let mut ps = PAINTSTRUCT::default();
+            let dest = BeginPaint(hwnd, &mut ps);
+            let mut rect = RECT::default();
+            GetClientRect(hwnd, &mut rect);
+            let mut dc = null_mut();
+            let buffer = BeginBufferedPaint(dest, &rect, BPBF_COMPATIBLEBITMAP, null(), &mut dc);
+            if buffer == 0 {
+                dc = dest;
+            }
+            let saved = SaveDC(dc);
+            let px = |n| grid.px(n);
+            let font = CreateFontW(
+                -px(14),
+                0,
+                0,
+                0,
+                FW_NORMAL as _,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as _,
+                0,
+                0,
+                CLEARTYPE_QUALITY as _,
+                0,
+                w!("Microsoft YaHei UI"),
+            );
+            SelectObject(dc, font);
+            SelectObject(dc, GetStockObject(NULL_PEN));
+            SelectObject(dc, GetStockObject(DC_BRUSH));
+            SetBkMode(dc, TRANSPARENT as _);
+            let [bg, card, focus, accent, title, muted]: [u32; 6] = if self.light {
+                [0xf5f5f5, 0xffffff, 0xe3f2fd, 0x2962ff, 0x1e1e2e, 0x616161]
+            } else {
+                [0x161b22, 0x21262d, 0x1c314f, 0x58a6ff, 0xe6edf3, 0x8b949e]
+            };
+            let color = |rgb: u32| rgb.swap_bytes() >> 8;
+            let fill = |r: RECT, rgb, radius| {
+                SetDCBrushColor(dc, color(rgb));
+                RoundRect(dc, r.left, r.top, r.right + 1, r.bottom + 1, radius, radius);
+            };
+            let text = |s: &[u16], mut r: RECT, rgb, align| {
+                SetTextColor(dc, color(rgb));
+                DrawTextW(
+                    dc,
+                    s.as_ptr(),
+                    s.len() as _,
+                    &mut r,
+                    align | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS | DT_SINGLELINE,
+                );
+            };
+            fill(rect, bg, 0);
+            let mut header = inset(rect, 2 * grid.gap, 0);
+            header.bottom = px(50);
+            if !local {
+                text(&"所有屏幕".encode_utf16().collect::<Vec<_>>(), header, title, DT_LEFT);
+            }
+            let counter = format!("{} / {}", selected + 1, windows.len());
+            text(&counter.encode_utf16().collect::<Vec<_>>(), header, muted, DT_RIGHT);
+            for (i, &(app_icon, ref thumb)) in self.page.clone().zip(&self.previews) {
+                let r = grid.card(i);
+                if i == selected {
+                    fill(r, accent, px(20));
+                    fill(inset(r, px(2), px(2)), focus, px(16));
+                } else {
+                    fill(r, card, px(20));
+                }
+                let mut label = inset(r, px(12), 0);
+                label.bottom = r.top + px(40);
+                DrawIconEx(
+                    dc,
+                    label.left,
+                    r.top + px(11),
+                    app_icon,
+                    px(18),
+                    px(18),
+                    0,
+                    null_mut(),
+                    DI_NORMAL,
+                );
+                label.left += px(26);
+                text(&windows[i].title, label, title, DT_LEFT);
+                if thumb.is_none() {
+                    DrawIconEx(
+                        dc,
+                        (r.left + r.right) / 2 - px(16),
+                        (r.top + r.bottom) / 2,
+                        app_icon,
+                        px(32),
+                        px(32),
+                        0,
+                        null_mut(),
+                        DI_NORMAL,
+                    );
+                }
+            }
+            RestoreDC(dc, saved);
+            DeleteObject(font);
+            if buffer != 0 {
+                EndBufferedPaint(buffer, 1);
+            }
+            EndPaint(hwnd, &ps);
+        }
+    }
+}

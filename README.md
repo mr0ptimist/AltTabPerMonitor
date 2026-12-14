@@ -1,0 +1,45 @@
+# 按屏切换窗口
+
+独立的 Windows x64 托盘工具，用 Rust 调用 Win32 和 DWM。双击 [AltTabPerMonitor.exe](_generate/target/release/AltTabPerMonitor.exe) 即可运行。无需安装 AHK、Windhawk 或 Rust 运行环境，也不会添加开机启动项。
+
+如需使用 ToolsPlay，把本仓库根目录添加到启动器的工具源，即可在 Personal 分组中找到「按屏切换窗口」。
+
+| 操作 | 默认行为 |
+| --- | --- |
+| Alt+Tab | 在鼠标所在屏切换，只显示该屏窗口 |
+| Win+Alt+Tab | 浮层显示在主屏，列出当前桌面所有屏幕的窗口 |
+| 按住 Alt，继续按 Tab 或 Shift+Tab | 正向或反向循环，窗口多时自动翻页 |
+| 方向键 | 在缩略图之间移动选择 |
+| 松开 Alt、按 Enter 或点击缩略图 | 激活选中的窗口 |
+| Esc | 放弃本次切换 |
+| Ctrl+Alt+Tab | 交给 Windows 处理 |
+
+轻按直接切换。按住约 100 毫秒后显示预览。第一次按 Tab 时固定屏幕和窗口顺序，途中移动鼠标不会重新排列。如果焦点在另一屏，正向切换从本屏最前面的窗口开始。鼠标所在屏没有窗口时保持原焦点。
+
+## 调整与退出
+
+单击或右击托盘的显示器图标，可分别调整两组快捷键。
+
+- 浮层可以跟随鼠标，也可以固定在主屏。
+- 窗口可以只列鼠标所在屏、列出全部，或在鼠标位于主屏时列出全部，位于副屏时只列副屏。
+- 选择「暂停，使用系统切换器」可暂时恢复系统快捷键。选择「退出」会完全关闭程序。
+
+改动立即生效，保存到 EXE 同目录的 `AltTabPerMonitor.ini`。移动程序时可一起复制此文件。退出后删除该文件可恢复默认设置。请避免与其他接管 Alt+Tab 的工具同时运行。
+
+## 与系统切换器的差异
+
+行为参考 [Windhawk Alt+Tab per monitor](https://windhawk.net/mods/alt-tab-per-monitor)。这套浮层使用系统实时缩略图，全程不注入 Explorer，不挪动或隐藏其他屏幕的窗口。
+
+列表按可见顶层窗口的堆叠顺序生成，过滤工具窗、隐藏窗口和被 DWM 隐藏的窗口。浏览器标签页、贴靠组和最近使用顺序可能与系统面板不同。跨屏窗口按占用面积较大的屏幕归类，最小化窗口按最小化前的位置归类。禁止预览的内容可能显示空白。Windows 的前台权限限制可能影响部分管理员窗口的切换。
+
+## 从源码构建
+
+在工具目录下使用 Rust stable（MSVC x64）、Visual Studio C++ 生成工具和 Windows SDK。
+
+```powershell
+cargo build --release --locked
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+在双屏交互桌面运行 `cargo test --locked -- --ignored --test-threads=1` 可额外检查窗口过滤和浮层显示。测试只创建临时样例窗口，不发送全局快捷键。

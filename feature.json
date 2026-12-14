@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../ClaudeProjects/ToolsPlay/_shared/feature.schema.json",
+  "id": "alt_tab_per_monitor",
+  "name": "按屏切换窗口",
+  "icon": "🖥️",
+  "desc": "Alt+Tab 只切换鼠标所在屏的窗口，Win+Alt+Tab 查看全部窗口。\n在托盘中调整显示位置和窗口范围，或暂停接管。",
+  "type": "cli",
+  "entry": "_generate/target/release/AltTabPerMonitor.exe",
+  "entry_type": "exe",
+  "start_mode": "window",
+  "run_mode": "daemon",
+  "group": "Personal"
+}
