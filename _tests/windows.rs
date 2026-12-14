@@ -2,6 +2,58 @@ use super::*;
 use std::{thread::sleep, time::Duration};
 use windows_sys::core::PCWSTR;
 
+#[test]
+fn startup_follows_the_registered_executable() {
+    use crate::tray::Startup;
+    use std::path::Path;
+    use windows_sys::Win32::System::Registry::*;
+
+    let checked = |startup: &Startup| unsafe {
+        let menu = CreatePopupMenu();
+        let enabled = startup.append_to(menu).unwrap();
+        let mut text = [0; 32];
+        let n = GetMenuStringW(menu, 0, text.as_mut_ptr(), text.len() as _, MF_BYPOSITION);
+        let flags = GetMenuState(menu, 0, MF_BYPOSITION);
+        DestroyMenu(menu);
+        assert_eq!(String::from_utf16_lossy(&text[..n as usize]), "开机自启");
+        assert_eq!(flags & MF_GRAYED, 0);
+        assert_eq!(flags & MF_CHECKED != 0, enabled);
+        enabled
+    };
+
+    let name = format!(r"Software\AltTabPerMonitor-Test-{}", std::process::id());
+    let key: Vec<_> = name.encode_utf16().chain([0]).collect();
+    let exe = Path::new(r"C:\窗口 工具\AltTabPerMonitor.exe");
+    let app = Startup::new(&name, exe);
+    assert!(!checked(&app));
+    app.set(true).unwrap();
+    assert!(checked(&Startup::new(&name, exe)));
+    let mut data = [0u16; 261];
+    let mut bytes = size_of_val(&data) as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            w!("AltTabPerMonitor"),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            data.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    assert_eq!(result, ERROR_SUCCESS);
+    assert_eq!(String::from_utf16(&data[..bytes as usize / 2]).unwrap(), format!("\"{}\"\0", exe.display()));
+    let moved = Startup::new(&name, Path::new(r"D:\Apps\AltTabPerMonitor.exe"));
+    assert!(!checked(&moved));
+    moved.set(true).unwrap();
+    assert!(!checked(&app));
+    app.set(false).unwrap();
+    assert!(checked(&moved));
+    moved.set(false).unwrap();
+    assert!(!checked(&moved));
+    assert_eq!(unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, key.as_ptr()) }, ERROR_SUCCESS);
+}
+
 struct Fixture(HWND);
 
 impl Drop for Fixture {

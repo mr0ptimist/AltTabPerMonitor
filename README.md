@@ -4,7 +4,7 @@
 
 **[下载 AltTabPerMonitor.exe（Windows x64）](https://github.com/mr0ptimist/AltTabPerMonitor/releases/latest/download/AltTabPerMonitor.exe)** · [版本说明与校验值](https://github.com/mr0ptimist/AltTabPerMonitor/releases/latest)
 
-双击 EXE 即可运行。程序常驻系统托盘，无需安装 AHK、Windhawk 或 Rust 运行环境，也不会添加开机启动项。
+双击 EXE 即可运行。程序常驻系统托盘，无需安装 AHK、Windhawk 或 Rust 运行环境。开机自启默认关闭。
 
 如需使用 ToolsPlay，把本仓库根目录添加到启动器的工具源，即可在 Personal 分组中找到「按屏切换窗口」。
 
@@ -29,9 +29,10 @@
 
 - 浮层可以跟随鼠标，也可以固定在主屏。
 - 窗口可以只列鼠标所在屏、列出全部，或在鼠标位于主屏时列出全部，位于副屏时只列副屏。
+- 勾选「开机自启」后，当前用户下次登录 Windows 时会自动运行该 EXE。再次点击可取消。移动 EXE 后，请从新位置运行并重新勾选。
 - 选择「暂停，使用系统切换器」可暂时恢复系统快捷键。选择「退出」会完全关闭程序。
 
-改动立即生效，保存到 EXE 同目录的 `AltTabPerMonitor.ini`。移动程序时可一起复制此文件。退出后删除该文件可恢复默认设置。请避免与其他接管 Alt+Tab 的工具同时运行。
+快捷键偏好立即生效，保存到 EXE 同目录的 `AltTabPerMonitor.ini`。退出后删除该文件可重置快捷键偏好。自启设置由 Windows 单独保存，删除程序前请先取消勾选。请避免与其他接管 Alt+Tab 的工具同时运行。
 
 ## 与系统切换器的差异
 
