@@ -164,16 +164,59 @@ fn preview() {
         SetWindowLongW(host.0, GWL_STYLE, WS_POPUP as i32);
         ShowWindow(host.0, SW_HIDE);
         let mut session = Session::begin(Profile::DEFAULTS[0], false).unwrap();
+        session.original = a.0;
         session.windows =
             Window::list(filter, a.0).into_iter().filter(|w| [a.0, b.0, c.0].contains(&w.hwnd)).collect();
         assert_eq!(session.windows.len(), 3);
         session.grid = Grid::new(work, GetDpiForWindow(host.0) as i32, 3, false);
         session.selected = 1;
         session.show(host.0);
+        let card = session.grid.card(0);
+        let dpi = GetDpiForWindow(host.0) as i32;
+        let x = card.right - 22 * dpi / 96;
+        let y = card.top + 20 * dpi / 96;
+        let body = card.left + 50;
+        let mut close = MSG::default();
+        let take_close = |msg: &mut MSG| PeekMessageW(msg, a.0, WM_CLOSE, WM_CLOSE, PM_REMOVE) != 0;
+        session.pointer(host.0, WM_LBUTTONDOWN, body, y);
+        assert!(!session.pointer(host.0, WM_LBUTTONUP, x, y));
+        session.pointer(host.0, WM_LBUTTONDOWN, x, y);
+        assert!(!session.pointer(host.0, WM_LBUTTONUP, body, y));
+        let middle = (card.top + card.bottom) / 2;
+        session.pointer(host.0, WM_MBUTTONDOWN, body, middle);
+        assert!(!session.pointer(host.0, WM_MBUTTONUP, 0, 0));
+        session.pointer(host.0, WM_LBUTTONDOWN, x, y);
+        assert!(!session.pointer(host.0, WM_MBUTTONUP, x, y));
+        assert!(!take_close(&mut close));
+        session.pointer(host.0, WM_MOUSEMOVE, x, y);
         let panel = session.preview.as_ref().unwrap();
         panel.paint(host.0, &session.grid, &session.windows, session.selected);
         DwmFlush();
+        let dc = GetDC(host.0);
+        let pixel = GetPixel(dc, x + 10 * dpi / 96, y);
+        ReleaseDC(host.0, dc);
+        assert_eq!(pixel, 0x1c2bc4);
         sleep(Duration::from_millis(950));
+        for (down, up, cx, cy) in
+            [(WM_LBUTTONDOWN, WM_LBUTTONUP, x, y), (WM_MBUTTONDOWN, WM_MBUTTONUP, body, middle)]
+        {
+            session.pointer(host.0, down, cx, cy);
+            assert!(!take_close(&mut close));
+            assert!(!session.pointer(host.0, up, cx, cy));
+            assert!(take_close(&mut close));
+            assert!(session.refresh_closed(host.0, a.0));
+            assert_eq!(session.grid.page().len(), 3); // 应用忽略关闭请求时保留卡片。
+        }
+        let selected = session.windows[session.selected].hwnd;
+        DispatchMessageW(&close);
+        assert_eq!(IsWindow(a.0), 0);
+        assert!(session.refresh_closed(host.0, selected));
+        assert_eq!(session.grid.page().len(), 2);
+        assert_eq!(session.windows[session.selected].hwnd, selected);
+        assert!(IsWindow(b.0) != 0 && IsWindow(c.0) != 0);
+        session.pointer(host.0, WM_LBUTTONDOWN, body, y);
+        assert!(session.pointer(host.0, WM_LBUTTONUP, body, y));
+        assert!(!session.refresh_closed(host.0, host.0));
         drop(session);
         BufferedPaintUnInit();
     }

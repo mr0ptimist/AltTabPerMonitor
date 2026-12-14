@@ -8,12 +8,19 @@ use windows_sys::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
         System::Registry::*,
-        UI::{Controls::*, WindowsAndMessaging::*},
+        UI::{Controls::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::w,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hit {
+    Card(usize),
+    Close(usize),
+}
+
 pub struct Grid {
+    work: RECT,
     pub bounds: RECT,
     pub cols: usize,
     count: usize,
@@ -45,6 +52,7 @@ impl Grid {
         let top = work.top + (h - used_h) / 2;
         let bounds = RECT { left, top, right: left + used_w, bottom: top + used_h };
         Self {
+            work,
             bounds,
             cols,
             capacity: cols * rows,
@@ -99,10 +107,28 @@ impl Grid {
         RECT { left, top, right: left + self.width, bottom: top + self.height }
     }
 
-    pub fn hit(&self, x: i32, y: i32) -> Option<usize> {
-        self.page().find(|&i| {
+    pub fn resize(&mut self, count: usize, selected: usize) {
+        let mut next = Self::new(self.work, self.dpi, count, self.header_height > 0);
+        let last = count.saturating_sub(next.capacity).div_ceil(next.cols) * next.cols;
+        next.first = self.first.min(last);
+        next.reveal(selected);
+        *self = next;
+    }
+
+    fn close_rect(&self, card: RECT) -> RECT {
+        RECT {
+            left: card.right - self.px(38),
+            right: card.right - self.px(6),
+            top: card.top + self.px(5),
+            bottom: card.top + self.px(35),
+        }
+    }
+
+    pub fn hit(&self, x: i32, y: i32) -> Option<Hit> {
+        let inside = |r: RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        self.page().find_map(|i| {
             let r = self.card(i);
-            x >= r.left && x < r.right && y >= r.top && y < r.bottom
+            inside(r).then(|| if inside(self.close_rect(r)) { Hit::Close(i) } else { Hit::Card(i) })
         })
     }
 }
@@ -189,6 +215,8 @@ fn light_theme() -> bool {
 }
 
 pub struct Panel {
+    hover: Option<Hit>,
+    pressed: Option<(u32, Hit)>,
     page: Range<usize>,
     previews: Vec<(HICON, Option<Thumbnail>)>,
     light: bool,
@@ -196,12 +224,45 @@ pub struct Panel {
 
 impl Panel {
     pub fn new() -> Self {
-        Self { page: 0..0, previews: Vec::new(), light: light_theme() }
+        Self { hover: None, pressed: None, page: 0..0, previews: Vec::new(), light: light_theme() }
+    }
+
+    pub fn pointer(&mut self, hwnd: HWND, msg: u32, hit: Option<Hit>) -> Option<Hit> {
+        if self.hover != hit {
+            unsafe {
+                if self.hover.is_none() && hit.is_some() {
+                    TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as _,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        ..Default::default()
+                    });
+                }
+                InvalidateRect(hwnd, null(), 0);
+            }
+            self.hover = hit;
+        }
+        let action = match (msg, hit) {
+            (WM_MBUTTONDOWN | WM_MBUTTONUP, Some(Hit::Card(i))) => Some(Hit::Close(i)),
+            _ => hit,
+        };
+        match msg {
+            WM_LBUTTONDOWN => self.pressed = action.map(|a| (WM_LBUTTONUP, a)),
+            WM_MBUTTONDOWN => self.pressed = action.map(|a| (WM_MBUTTONUP, a)),
+            WM_LBUTTONUP | WM_MBUTTONUP => {
+                let (up, start) = self.pressed.take()?;
+                return action.filter(|&end| up == msg && start == end);
+            }
+            WM_MOUSELEAVE => self.pressed = None,
+            _ => {}
+        }
+        None
     }
 
     pub fn refresh(&mut self, hwnd: HWND, grid: &Grid, windows: &[Window]) {
         let page = grid.page();
         if self.page != page {
+            self.pressed = None;
             let mut shown = Vec::with_capacity(page.len());
             for i in page.clone() {
                 let mut rect = inset(grid.card(i), grid.px(12), grid.px(12));
@@ -216,6 +277,12 @@ impl Panel {
             }
             self.previews = shown;
             self.page = page;
+            unsafe {
+                let mut pt = POINT::default();
+                if GetCursorPos(&mut pt) != 0 && ScreenToClient(hwnd, &mut pt) != 0 {
+                    self.pointer(hwnd, WM_MOUSEMOVE, grid.hit(pt.x, pt.y));
+                }
+            }
         }
         unsafe {
             InvalidateRect(hwnd, null(), 0);
@@ -303,6 +370,24 @@ impl Panel {
                     DI_NORMAL,
                 );
                 label.left += px(26);
+                if matches!(self.hover, Some(Hit::Card(j) | Hit::Close(j)) if j == i) {
+                    let button = grid.close_rect(r);
+                    label.right = button.left - px(6);
+                    let hot = self.hover == Some(Hit::Close(i));
+                    let normal = if self.light { 0xe9edf2 } else { 0x363e49 };
+                    fill(button, if hot { 0xc42b1c } else { normal }, px(10));
+                    let x = (button.left + button.right) / 2;
+                    let y = (button.top + button.bottom) / 2;
+                    let d = px(5);
+                    let pen = CreatePen(PS_SOLID, px(2), color(if hot { 0xffffff } else { title }));
+                    let old = SelectObject(dc, pen);
+                    for dy in [-d, d] {
+                        MoveToEx(dc, x - d, y - dy, null_mut());
+                        LineTo(dc, x + d, y + dy);
+                    }
+                    SelectObject(dc, old);
+                    DeleteObject(pen);
+                }
                 text(&windows[i].title, label);
                 if thumb.is_none() {
                     DrawIconEx(

@@ -1,6 +1,6 @@
 use crate::desktop::{Profile, Scope, advance, start_index};
 use crate::input::{Action, Shortcuts};
-use crate::panel::Grid;
+use crate::panel::{Grid, Hit};
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 
@@ -54,7 +54,10 @@ fn centered_on_negative_coordinates_with_every_card_reachable() {
                 let card = grid.card(index);
                 assert!(card.left >= 0 && card.right <= r.right - r.left);
                 assert!(card.top >= 0 && card.bottom <= r.bottom - r.top);
-                assert_eq!(grid.hit((card.left + card.right) / 2, (card.top + card.bottom) / 2), Some(index));
+                assert_eq!(
+                    grid.hit((card.left + card.right) / 2, (card.top + card.bottom) / 2),
+                    Some(Hit::Card(index))
+                );
             }
         }
     }
@@ -72,7 +75,7 @@ fn wheel_scrolls_rows_with_clamped_ends_and_clickable_thumbnails() {
     let next = grid.scroll(1, -120);
     assert_eq!(next, 1 + grid.cols);
     assert_eq!(grid.page().start, grid.cols);
-    assert_eq!(grid.hit(first.left + 4, first.top + 4), Some(next));
+    assert_eq!(grid.hit(first.left + 4, first.top + 4), Some(Hit::Card(next)));
     let later = grid.scroll(next, -240);
     assert_eq!(later, 1 + 3 * grid.cols);
     assert_eq!(grid.scroll(later, 360), 1);
@@ -82,9 +85,44 @@ fn wheel_scrolls_rows_with_clamped_ends_and_clickable_thumbnails() {
     assert_eq!(grid.page().end, 53);
     assert_eq!(grid.scroll(last, -120), last);
     let card = grid.card(last);
-    assert_eq!(grid.hit(card.left + 1, card.top + 1), Some(last));
+    assert_eq!(grid.hit(card.left + 1, card.top + 1), Some(Hit::Card(last)));
     grid.reveal(0);
     assert_eq!(grid.page().start, 0);
+}
+
+#[test]
+fn close_button_tracks_visible_cards_across_dpi_and_scroll() {
+    let work = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+    for dpi in [96, 120, 144, 192] {
+        for all in [false, true] {
+            let mut grid = Grid::new(work, dpi, 53, all);
+            for i in 0..53 {
+                grid.reveal(i);
+                let card = grid.card(i);
+                let x = card.right - 20 * dpi / 96;
+                let y = card.top + 20 * dpi / 96;
+                assert_eq!(grid.hit(x, y), Some(Hit::Close(i)));
+                assert_eq!(grid.hit(card.right, y), None);
+                assert_eq!(grid.hit(x, card.top + 41 * dpi / 96), Some(Hit::Card(i)));
+                assert_eq!(grid.hit(card.right - 48 * dpi / 96, y), Some(Hit::Card(i)));
+            }
+        }
+    }
+}
+
+#[test]
+fn closing_windows_on_the_last_page_keeps_the_selection_reachable() {
+    let work = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+    let mut grid = Grid::new(work, 144, 53, true);
+    grid.reveal(52);
+    for count in (1..53).rev() {
+        grid.resize(count, count - 1);
+        assert!(grid.page().contains(&(count - 1)));
+        assert_eq!(grid.page().end, count);
+        let card = grid.card(count - 1);
+        assert_eq!(grid.hit(card.right - 30, card.top + 30), Some(Hit::Close(count - 1)));
+        assert!(card.bottom <= grid.bounds.bottom - grid.bounds.top);
+    }
 }
 
 #[test]

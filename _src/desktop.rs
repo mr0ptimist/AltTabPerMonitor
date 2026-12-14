@@ -58,6 +58,7 @@ pub struct Window {
     pub hwnd: HWND,
     pub title: Vec<u16>,
     pid: u32,
+    closing: bool,
 }
 
 fn visible(hwnd: HWND) -> bool {
@@ -109,7 +110,12 @@ impl Window {
                     let mut title = [0; 1024];
                     let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as _);
                     if n > 0 && pid != 0 {
-                        windows.push(Window { hwnd, pid, title: title[..n as usize].to_vec() });
+                        windows.push(Window {
+                            hwnd,
+                            pid,
+                            title: title[..n as usize].to_vec(),
+                            closing: false,
+                        });
                     }
                 }
                 1
@@ -126,11 +132,27 @@ impl Window {
         items
     }
 
-    pub fn activate(&self, filter: Option<HMONITOR>) -> bool {
+    fn same_process(&self) -> bool {
         unsafe {
             let mut pid = 0;
             GetWindowThreadProcessId(self.hwnd, &mut pid);
-            if pid != self.pid || !candidate(self.hwnd, filter) {
+            pid == self.pid
+        }
+    }
+
+    pub fn request_close(&mut self, filter: Option<HMONITOR>) {
+        if self.same_process() && candidate(self.hwnd, filter) {
+            self.closing = unsafe { PostMessageW(self.hwnd, WM_CLOSE, 0, 0) != 0 };
+        }
+    }
+
+    pub fn closed(&self) -> bool {
+        self.closing && (!self.same_process() || !visible(self.hwnd))
+    }
+
+    pub fn activate(&self, filter: Option<HMONITOR>) -> bool {
+        unsafe {
+            if !self.same_process() || !candidate(self.hwnd, filter) {
                 return false;
             }
             if IsIconic(self.hwnd) != 0 {

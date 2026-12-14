@@ -13,9 +13,10 @@ mod windows;
 
 use desktop::{Profile, Window, advance, start_index};
 use input::Input;
-use panel::{Grid, Panel};
+use panel::{Grid, Hit, Panel};
 use std::{
     io,
+    os::windows::ffi::OsStrExt,
     ptr::{null, null_mut},
     sync::OnceLock,
 };
@@ -25,15 +26,19 @@ use windows_sys::{
         Graphics::{Dwm::*, Gdi::*},
         System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
         UI::{
-            Controls::{BufferedPaintInit, BufferedPaintUnInit},
+            Controls::{BufferedPaintInit, BufferedPaintUnInit, WM_MOUSELEAVE},
             HiDpi::*,
             Input::KeyboardAndMouse::*,
+            Shell::{
+                IsUserAnAdmin, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+            },
             WindowsAndMessaging::*,
         },
     },
-    core::w,
+    core::{PCWSTR, w},
 };
 
+const WINDOW_CLASS: PCWSTR = w!("ToolsPlay.AltTabPerMonitor");
 const MENU: u32 = WM_APP + 5;
 const READD: u32 = WM_APP + 6;
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
@@ -79,6 +84,48 @@ impl Session {
                 panel.refresh(hwnd, &self.grid, &self.windows);
             }
         }
+    }
+
+    fn pointer(&mut self, hwnd: HWND, msg: u32, x: i32, y: i32) -> bool {
+        let Some(panel) = &mut self.preview else { return false };
+        let hit = if msg == WM_MOUSELEAVE { None } else { self.grid.hit(x, y) };
+        match panel.pointer(hwnd, msg, hit) {
+            Some(Hit::Card(i)) => {
+                self.selected = i;
+                return true;
+            }
+            Some(Hit::Close(i)) => self.windows[i].request_close(self.filter),
+            None => {}
+        }
+        false
+    }
+
+    fn refresh_closed(&mut self, hwnd: HWND, foreground: HWND) -> bool {
+        let count = self.windows.len();
+        let mut original_closed = false;
+        for i in (0..count).rev() {
+            if self.windows[i].closed() {
+                original_closed |= self.windows.remove(i).hwnd == self.original;
+                if i < self.selected {
+                    self.selected -= 1;
+                }
+            }
+        }
+        if self.windows.is_empty() {
+            return false;
+        }
+        if original_closed && self.windows.iter().any(|w| w.hwnd == foreground) {
+            self.original = foreground;
+        }
+        if foreground != self.original {
+            return false;
+        }
+        if self.windows.len() != count {
+            self.selected = self.selected.min(self.windows.len() - 1);
+            self.grid.resize(self.windows.len(), self.selected);
+            self.show(hwnd);
+        }
+        true
     }
 
     fn show(&mut self, hwnd: HWND) {
@@ -170,7 +217,7 @@ fn message_loop(hwnd: HWND) -> io::Result<()> {
                 input::FINISH => finish(hwnd, &mut session, msg.wParam != 0),
                 WM_TIMER if msg.wParam == 1 => {
                     if let Some(s) = &mut session {
-                        if !input::down(VK_MENU) || GetForegroundWindow() != s.original {
+                        if !input::down(VK_MENU) || !s.refresh_closed(hwnd, GetForegroundWindow()) {
                             finish(hwnd, &mut session, false);
                         } else if s.preview.is_none() {
                             s.show(hwnd);
@@ -182,14 +229,16 @@ fn message_loop(hwnd: HWND) -> io::Result<()> {
                         s.scroll(hwnd, (msg.wParam >> 16) as i16);
                     }
                 }
-                WM_LBUTTONUP => {
-                    if let Some(s) = &mut session {
-                        let x = msg.lParam as i16 as i32;
-                        let y = (msg.lParam >> 16) as i16 as i32;
-                        if let Some(i) = s.grid.hit(x, y) {
-                            s.selected = i;
-                            finish(hwnd, &mut session, true);
-                        }
+                WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MBUTTONDOWN
+                | WM_MBUTTONUP
+                    if msg.hwnd == hwnd =>
+                {
+                    let x = msg.lParam as i16 as i32;
+                    let y = (msg.lParam >> 16) as i16 as i32;
+                    if let Some(s) = &mut session
+                        && s.pointer(hwnd, msg.message, x, y)
+                    {
+                        finish(hwnd, &mut session, true);
                     }
                 }
                 WM_PAINT if msg.hwnd == hwnd => {
@@ -224,9 +273,38 @@ fn message_loop(hwnd: HWND) -> io::Result<()> {
     Ok(())
 }
 
+fn request_admin() -> io::Result<()> {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--elevated") {
+        return Err(io::Error::other("Windows 未授予管理员权限。"));
+    }
+    let exe: Vec<_> = std::env::current_exe()?.as_os_str().encode_wide().chain([0]).collect();
+    let mut launch = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as _,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("runas"),
+        lpFile: exe.as_ptr(),
+        lpParameters: w!("--elevated"),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    if unsafe { ShellExecuteExW(&mut launch) } == 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() != Some(ERROR_CANCELLED as i32) {
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
 fn run() -> io::Result<()> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if !FindWindowW(WINDOW_CLASS, null()).is_null() {
+            return Ok(());
+        }
+        if IsUserAnAdmin() == 0 {
+            return request_admin();
+        }
         let instance = CreateMutexW(null(), 0, w!("Local\\ToolsPlay.AltTabPerMonitor"));
         if instance.is_null() {
             return Err(io::Error::last_os_error());
@@ -239,7 +317,7 @@ fn run() -> io::Result<()> {
             lpfnWndProc: Some(window_proc),
             hInstance: GetModuleHandleW(null()),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            lpszClassName: w!("ToolsPlay.AltTabPerMonitor"),
+            lpszClassName: WINDOW_CLASS,
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 {
