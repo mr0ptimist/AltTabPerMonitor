@@ -40,10 +40,21 @@ impl Grid {
         let h = work.bottom - work.top;
         let dpi = dpi.min(w * 96 / 340).min(h * 96 / 295).max(1);
         let px = |n| (n * dpi + 48) / 96;
-        let (width, height, gap) = (px(276), px(190), px(10));
+        let gap = px(10);
         let header_height = if all_screens { px(32) } else { 0 };
-        let max_cols = ((w * 9 / 10 - 3 * gap) / (width + gap)).clamp(1, 6) as usize;
-        let max_rows = ((h * 9 / 10 - 3 * gap - header_height) / (height + gap)).clamp(1, 4) as usize;
+        let available_w = w * 94 / 100 - 3 * gap;
+        let available_h = h * 94 / 100 - 3 * gap - header_height;
+        let mut preview_w = 480;
+        let (width, height, max_cols, max_rows) = loop {
+            let width = px(preview_w) + 2 * px(12);
+            let height = px(preview_w * 9 / 16) + 2 * px(12) + px(28);
+            let cols = (available_w / (width + gap)) as usize;
+            let rows = (available_h / (height + gap)) as usize;
+            if cols * rows >= count || preview_w == 160 {
+                break (width, height, cols.max(1), rows.max(1));
+            }
+            preview_w -= 16;
+        };
         let rows = count.div_ceil(max_cols).min(max_rows);
         let cols = count.div_ceil(rows).min(max_cols);
         let used_w = cols as i32 * (width + gap) + 3 * gap;
@@ -178,21 +189,20 @@ fn inset(r: RECT, x: i32, y: i32) -> RECT {
 
 fn icon(hwnd: HWND) -> HICON {
     unsafe {
-        let mut result = 0;
-        SendMessageTimeoutW(
-            hwnd,
-            WM_GETICON,
-            ICON_SMALL2 as _,
-            0,
-            SMTO_ABORTIFHUNG | SMTO_BLOCK,
-            8,
-            &mut result,
-        );
-        if result == 0 {
-            result = GetClassLongPtrW(hwnd, GCLP_HICONSM);
-        }
+        let mut result = GetClassLongPtrW(hwnd, GCLP_HICONSM);
         if result == 0 {
             result = GetClassLongPtrW(hwnd, GCLP_HICON);
+        }
+        if result == 0 {
+            SendMessageTimeoutW(
+                hwnd,
+                WM_GETICON,
+                ICON_SMALL2 as _,
+                0,
+                SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                2,
+                &mut result,
+            );
         }
         if result == 0 { LoadIconW(null_mut(), IDI_APPLICATION) } else { result as HICON }
     }

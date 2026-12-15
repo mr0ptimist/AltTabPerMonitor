@@ -45,6 +45,8 @@ static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
 struct Session {
     original: HWND,
+    profile: Profile,
+    display: HMONITOR,
     filter: Option<HMONITOR>,
     windows: Vec<Window>,
     grid: Grid,
@@ -53,19 +55,18 @@ struct Session {
 }
 
 impl Session {
-    fn begin(profile: Profile, reverse: bool) -> Option<Self> {
-        let (work, filter) = profile.screens()?;
+    fn begin(profile: Profile, display: HMONITOR, filter: Option<HMONITOR>, reverse: bool) -> Option<Self> {
+        let work = desktop::work_area(display)?;
         let original = unsafe { GetForegroundWindow() };
         let windows = Window::list(filter, original);
         let local = windows.first().is_some_and(|w| w.hwnd == original);
         let selected = start_index(windows.len(), local, reverse)?;
         let (mut dpi, mut dy) = (96, 96);
         unsafe {
-            let monitor = MonitorFromRect(&work, MONITOR_DEFAULTTONEAREST);
-            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy);
+            GetDpiForMonitor(display, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy);
         }
         let grid = Grid::new(work, dpi as i32, windows.len(), filter.is_none());
-        Some(Self { original, filter, windows, grid, selected, preview: None })
+        Some(Self { original, profile, display, filter, windows, grid, selected, preview: None })
     }
 
     fn step(&mut self, hwnd: HWND, delta: isize) {
@@ -150,6 +151,28 @@ impl Session {
     }
 }
 
+fn tab(hwnd: HWND, session: &mut Option<Session>, profile: Profile, cursor: POINT, delta: isize) {
+    let profile = session.as_ref().map_or(profile, |s| s.profile);
+    let (display, filter) = profile.targets_at(cursor);
+    if let Some(s) = session
+        && (s.display, s.filter) == (display, filter)
+    {
+        s.step(hwnd, delta);
+        return;
+    }
+    let visible = session.as_ref().is_some_and(|s| s.preview.is_some());
+    let Some(next) = Session::begin(profile, display, filter, delta < 0) else {
+        finish(hwnd, session, false);
+        return;
+    };
+    let s = session.insert(next);
+    if visible {
+        s.show(hwnd);
+    } else {
+        unsafe { SetTimer(hwnd, 1, 100, None) };
+    }
+}
+
 fn finish(hwnd: HWND, session: &mut Option<Session>, commit: bool) {
     if let Some(s) = session.take() {
         unsafe {
@@ -192,14 +215,8 @@ fn message_loop(hwnd: HWND) -> io::Result<()> {
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             match msg.message {
                 input::STEP if input.is_some() => {
-                    let delta = msg.lParam.signum();
-                    if let Some(s) = &mut session {
-                        s.step(hwnd, delta);
-                    } else if let Some(&profile) = tray.profiles.get(msg.wParam) {
-                        session = Session::begin(profile, delta < 0);
-                        if session.is_some() {
-                            SetTimer(hwnd, 1, 100, None);
-                        }
+                    if let Some(&profile) = tray.profiles.get(msg.wParam) {
+                        tab(hwnd, &mut session, profile, msg.pt, msg.lParam.signum());
                     }
                 }
                 input::NAVIGATE => {

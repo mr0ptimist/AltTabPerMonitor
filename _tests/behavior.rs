@@ -14,6 +14,20 @@ fn shortcuts_default_to_cursor_local_and_primary_global() {
 }
 
 #[test]
+fn changing_screens_can_move_the_panel_or_change_the_window_list() {
+    let main = 1usize as _;
+    let left = 2usize as _;
+    let right = 3usize as _;
+    let [local, global] = Profile::DEFAULTS;
+    assert_ne!(local.targets(left, main), local.targets(right, main));
+    assert_eq!(global.targets(left, main), global.targets(right, main));
+    let fixed = Profile { primary: true, scope: Scope::Cursor };
+    assert_eq!(fixed.targets(right, main), (main, Some(right)));
+    let follow = Profile { primary: false, scope: Scope::All };
+    assert_eq!(follow.targets(right, main), (right, None));
+}
+
+#[test]
 fn location_and_filter_are_independent() {
     let main = 1usize as _;
     let left = 2usize as _;
@@ -64,11 +78,47 @@ fn centered_on_negative_coordinates_with_every_card_reachable() {
 }
 
 #[test]
+fn previews_grow_when_fewer_windows_share_the_screen() {
+    let work = RECT { left: 0, top: 0, right: 3840, bottom: 2160 };
+    for all in [false, true] {
+        let mut grid = Grid::new(work, 144, 96, all);
+        let mut previous = (0, 0);
+        for count in [96, 48, 24, 3] {
+            grid.resize(count, count - 1);
+            assert_eq!(grid.page(), 0..count);
+            let r = grid.card(0);
+            let size = (r.right - r.left, r.bottom - r.top);
+            assert!(size.0 > previous.0 && size.1 > previous.1);
+            previous = size;
+        }
+        assert!(previous.0 > 414 && previous.1 > 285);
+    }
+}
+
+#[test]
+fn full_hd_fits_48_windows_without_scrolling() {
+    let work = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+    let mut grid = Grid::new(work, 96, 48, true);
+    assert_eq!(grid.page(), 0..48);
+    assert_eq!(grid.scroll(47, -120), 0);
+}
+
+#[test]
+fn large_previews_stay_inside_narrow_and_short_work_areas() {
+    for (w, h) in [(600, 1024), (1280, 480)] {
+        let work = RECT { left: 0, top: 0, right: w, bottom: h };
+        let grid = Grid::new(work, 192, 1, true);
+        let r = grid.bounds;
+        assert!(r.left >= 0 && r.top >= 0 && r.right <= w && r.bottom <= h);
+    }
+}
+
+#[test]
 fn wheel_scrolls_rows_with_clamped_ends_and_clickable_thumbnails() {
     let work = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
-    let mut grid = Grid::new(work, 96, 53, false);
+    let mut grid = Grid::new(work, 96, 101, false);
     let rows = grid.page().len() / grid.cols;
-    assert!(rows > 1 && grid.page().end < 53);
+    assert!(rows > 1 && grid.page().end < 101);
     let first = grid.card(1);
     assert_eq!(first.top, grid.card(0).left);
     assert_eq!(grid.scroll(1, 120), 1);
@@ -81,8 +131,8 @@ fn wheel_scrolls_rows_with_clamped_ends_and_clickable_thumbnails() {
     assert_eq!(grid.scroll(later, 360), 1);
     assert_eq!(grid.page().start, 0);
     let last = grid.scroll(grid.page().end - 1, -12000);
-    assert_eq!(last, 52);
-    assert_eq!(grid.page().end, 53);
+    assert_eq!(last, 100);
+    assert_eq!(grid.page().end, 101);
     assert_eq!(grid.scroll(last, -120), last);
     let card = grid.card(last);
     assert_eq!(grid.hit(card.left + 1, card.top + 1), Some(Hit::Card(last)));

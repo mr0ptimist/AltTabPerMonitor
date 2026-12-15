@@ -147,12 +147,61 @@ fn live_dual_monitor() {
 }
 
 #[test]
+#[ignore = "需要交互式双屏桌面，使用测试窗口验证按住 Alt 跨屏切换"]
+fn tab_reopens_the_preview_on_the_new_monitor() {
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let displays = screens();
+        assert!(displays.len() >= 2);
+        let _a = fixture(w!("窗口 A"), displays[0], WS_EX_APPWINDOW);
+        let _b = fixture(w!("窗口 B"), displays[1], WS_EX_APPWINDOW);
+        let host = fixture(
+            w!("AltTabPerMonitor Monitor Test"),
+            displays[0],
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+        );
+        assert_ne!(SetLayeredWindowAttributes(host.0, 0, 0, LWA_ALPHA), 0);
+        ShowWindow(host.0, SW_HIDE);
+        let point = |r: RECT| POINT { x: r.left + 50, y: r.top + 50 };
+        let (a, b) = (point(displays[0]), point(displays[1]));
+        let [local, global] = Profile::DEFAULTS;
+        let first = MonitorFromRect(&displays[0], MONITOR_DEFAULTTONULL);
+        let second = MonitorFromRect(&displays[1], MONITOR_DEFAULTTONULL);
+        let main = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let check = |expected| {
+            assert_ne!(IsWindowVisible(host.0), 0);
+            assert_eq!(MonitorFromWindow(host.0, MONITOR_DEFAULTTONULL), expected);
+        };
+        let mut session = None;
+        tab(host.0, &mut session, local, a, 1);
+        session.as_mut().unwrap().show(host.0);
+        check(first);
+        tab(host.0, &mut session, local, b, 1);
+        check(second);
+        tab(host.0, &mut session, local, b, 1);
+        check(second);
+        tab(host.0, &mut session, local, a, -1);
+        check(first);
+        finish(host.0, &mut session, false);
+        tab(host.0, &mut session, global, a, 1);
+        session.as_mut().unwrap().show(host.0);
+        let other = if first == main { b } else { a };
+        tab(host.0, &mut session, local, other, 1); // 松开 Win 后继续按 Tab。
+        check(main);
+        finish(host.0, &mut session, false);
+    }
+}
+
+#[test]
 #[ignore = "短暂展示只含测试窗口的预览，供实窗检查"]
 fn preview() {
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         BufferedPaintInit();
-        let (work, filter) = Profile::DEFAULTS[0].screens().unwrap();
+        let mut cursor = POINT::default();
+        assert_ne!(GetCursorPos(&mut cursor), 0);
+        let (display, filter) = Profile::DEFAULTS[0].targets_at(cursor);
+        let work = desktop::work_area(display).unwrap();
         let a = fixture(w!("City · 场景编辑器"), work, WS_EX_APPWINDOW);
         let b = fixture(w!("Surface.shader — 着色器编辑器"), work, WS_EX_APPWINDOW);
         let c = fixture(w!("截图 & 参考素材"), work, WS_EX_APPWINDOW);
@@ -163,7 +212,7 @@ fn preview() {
         );
         SetWindowLongW(host.0, GWL_STYLE, WS_POPUP as i32);
         ShowWindow(host.0, SW_HIDE);
-        let mut session = Session::begin(Profile::DEFAULTS[0], false).unwrap();
+        let mut session = Session::begin(Profile::DEFAULTS[0], display, filter, false).unwrap();
         session.original = a.0;
         session.windows =
             Window::list(filter, a.0).into_iter().filter(|w| [a.0, b.0, c.0].contains(&w.hwnd)).collect();

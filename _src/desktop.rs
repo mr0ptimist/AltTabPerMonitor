@@ -26,20 +26,19 @@ impl Profile {
         (if self.primary { primary } else { cursor }, local.then_some(cursor))
     }
 
-    pub fn screens(self) -> Option<(RECT, Option<HMONITOR>)> {
+    pub fn targets_at(self, cursor: POINT) -> (HMONITOR, Option<HMONITOR>) {
         unsafe {
-            let mut cursor = POINT::default();
-            if GetCursorPos(&mut cursor) == 0 {
-                return None;
-            }
-            let (display, filter) = self.targets(
+            self.targets(
                 MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST),
                 MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY),
-            );
-            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as _, ..Default::default() };
-            (GetMonitorInfoW(display, &mut info) != 0).then_some((info.rcWork, filter))
+            )
         }
     }
+}
+
+pub fn work_area(display: HMONITOR) -> Option<RECT> {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as _, ..Default::default() };
+    unsafe { (GetMonitorInfoW(display, &mut info) != 0).then_some(info.rcWork) }
 }
 
 pub fn start_index(count: usize, foreground_in_list: bool, reverse: bool) -> Option<usize> {
