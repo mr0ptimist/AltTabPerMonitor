@@ -55,8 +55,8 @@ impl Grid {
             }
             preview_w -= 16;
         };
-        let rows = count.div_ceil(max_cols).min(max_rows);
-        let cols = count.div_ceil(rows).min(max_cols);
+        let rows = count.div_ceil(max_cols).clamp(1, max_rows);
+        let cols = count.div_ceil(rows).clamp(1, max_cols);
         let used_w = cols as i32 * (width + gap) + 3 * gap;
         let used_h = rows as i32 * (height + gap) + 3 * gap + header_height;
         let left = work.left + (w - used_w) / 2;

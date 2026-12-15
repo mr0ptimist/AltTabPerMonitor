@@ -148,7 +148,7 @@ fn live_dual_monitor() {
 
 #[test]
 #[ignore = "需要交互式双屏桌面，使用测试窗口验证按住 Alt 跨屏切换"]
-fn tab_reopens_the_preview_on_the_new_monitor() {
+fn cursor_moves_the_preview_without_another_tab() {
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let displays = screens();
@@ -172,11 +172,28 @@ fn tab_reopens_the_preview_on_the_new_monitor() {
             assert_ne!(IsWindowVisible(host.0), 0);
             assert_eq!(MonitorFromWindow(host.0, MONITOR_DEFAULTTONULL), expected);
         };
+        let move_to = |session: &mut Session, point: POINT| {
+            input::notify_screen_change(host.0, point);
+            let mut msg = MSG::default();
+            let event = input::CURSOR_SCREEN;
+            if PeekMessageW(&mut msg, host.0, event, event, PM_REMOVE) == 0 {
+                return false;
+            }
+            session.follow_cursor(host.0, POINT { x: msg.wParam as i32, y: msg.lParam as i32 });
+            true
+        };
         let mut session = None;
         tab(host.0, &mut session, local, a, 1);
-        session.as_mut().unwrap().show(host.0);
+        let s = session.as_mut().unwrap();
+        s.show(host.0);
+        assert!(move_to(s, a));
+        assert!(!move_to(s, POINT { x: a.x + 1, y: a.y }));
         check(first);
-        tab(host.0, &mut session, local, b, 1);
+        assert!(move_to(s, b));
+        check(second);
+        assert!(move_to(s, a));
+        check(first);
+        assert!(move_to(s, b));
         check(second);
         tab(host.0, &mut session, local, b, 1);
         check(second);
@@ -186,9 +203,45 @@ fn tab_reopens_the_preview_on_the_new_monitor() {
         tab(host.0, &mut session, global, a, 1);
         session.as_mut().unwrap().show(host.0);
         let other = if first == main { b } else { a };
+        session.as_mut().unwrap().follow_cursor(host.0, other);
+        check(main);
         tab(host.0, &mut session, local, other, 1); // 松开 Win 后继续按 Tab。
         check(main);
         finish(host.0, &mut session, false);
+        let follow_all = Profile { primary: false, ..global };
+        tab(host.0, &mut session, follow_all, a, 1);
+        let s = session.as_mut().unwrap();
+        s.show(host.0);
+        check(first);
+        s.follow_cursor(host.0, b);
+        check(second);
+        finish(host.0, &mut session, false);
+    }
+}
+
+#[test]
+#[ignore = "使用临时窗口验证空屏上的隐藏、返回和松开 Alt"]
+fn empty_screen_hides_the_panel_until_the_pointer_returns() {
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let work = screens()[0];
+        let display = MonitorFromRect(&work, MONITOR_DEFAULTTONULL);
+        let point = POINT { x: work.left + 50, y: work.top + 50 };
+        let _window = fixture(w!("窗口 A"), work, WS_EX_APPWINDOW);
+        let host = fixture(w!("Empty Screen Test"), work, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+        let empty = || Session::begin(Profile::DEFAULTS[0], display, Some(null_mut()), false).unwrap(); // 空句柄过滤掉所有窗口。
+        let mut s = empty();
+        s.show(host.0);
+        s.step(host.0, 1);
+        s.scroll(host.0, -120);
+        assert_eq!(IsWindowVisible(host.0), 0);
+        assert!(s.refresh_closed(host.0, GetForegroundWindow()));
+        s.follow_cursor(host.0, point);
+        assert_ne!(IsWindowVisible(host.0), 0);
+        finish(host.0, &mut Some(s), false);
+        let foreground = GetForegroundWindow();
+        finish(host.0, &mut Some(empty()), true);
+        assert_eq!(GetForegroundWindow(), foreground);
     }
 }
 

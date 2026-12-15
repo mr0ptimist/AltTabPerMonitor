@@ -56,20 +56,45 @@ struct Session {
 
 impl Session {
     fn begin(profile: Profile, display: HMONITOR, filter: Option<HMONITOR>, reverse: bool) -> Option<Self> {
-        let work = desktop::work_area(display)?;
         let original = unsafe { GetForegroundWindow() };
         let windows = Window::list(filter, original);
         let local = windows.first().is_some_and(|w| w.hwnd == original);
-        let selected = start_index(windows.len(), local, reverse)?;
+        let selected = start_index(windows.len(), local, reverse).unwrap_or_default();
+        let grid = Self::layout(display, windows.len(), filter.is_none())?;
+        Some(Self { original, profile, display, filter, windows, grid, selected, preview: None })
+    }
+
+    fn layout(display: HMONITOR, count: usize, all_screens: bool) -> Option<Grid> {
+        let work = desktop::work_area(display)?;
         let (mut dpi, mut dy) = (96, 96);
         unsafe {
             GetDpiForMonitor(display, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy);
         }
-        let grid = Grid::new(work, dpi as i32, windows.len(), filter.is_none());
-        Some(Self { original, profile, display, filter, windows, grid, selected, preview: None })
+        Some(Grid::new(work, dpi as i32, count, all_screens))
+    }
+
+    fn follow_cursor(&mut self, hwnd: HWND, cursor: POINT) {
+        let (display, filter) = self.profile.targets_at(cursor);
+        if self.filter != filter {
+            let Some(next) = Self::begin(self.profile, display, filter, false) else { return };
+            if next.original != self.original {
+                return;
+            }
+            *self = next;
+        } else if self.display != display {
+            let Some(grid) = Self::layout(display, self.windows.len(), filter.is_none()) else { return };
+            self.display = display;
+            self.grid = grid;
+        } else {
+            return;
+        }
+        self.show(hwnd);
     }
 
     fn step(&mut self, hwnd: HWND, delta: isize) {
+        if self.windows.is_empty() {
+            return;
+        }
         self.selected = advance(self.selected, self.windows.len(), delta);
         if let Some(panel) = &mut self.preview {
             self.grid.reveal(self.selected);
@@ -112,7 +137,7 @@ impl Session {
                 }
             }
         }
-        if self.windows.is_empty() {
+        if count > 0 && self.windows.is_empty() {
             return false;
         }
         if original_closed && self.windows.iter().any(|w| w.hwnd == foreground) {
@@ -130,6 +155,10 @@ impl Session {
     }
 
     fn show(&mut self, hwnd: HWND) {
+        if self.windows.is_empty() {
+            unsafe { ShowWindow(hwnd, SW_HIDE) };
+            return;
+        }
         let r = self.grid.bounds;
         let mut preview = Panel::new();
         unsafe {
@@ -178,8 +207,11 @@ fn finish(hwnd: HWND, session: &mut Option<Session>, commit: bool) {
         unsafe {
             KillTimer(hwnd, 1);
             ShowWindow(hwnd, SW_HIDE);
-            if commit && GetForegroundWindow() == s.original {
-                s.windows[s.selected].activate(s.filter);
+            if commit
+                && GetForegroundWindow() == s.original
+                && let Some(window) = s.windows.get(s.selected)
+            {
+                window.activate(s.filter);
             }
         }
     }
@@ -232,12 +264,23 @@ fn message_loop(hwnd: HWND) -> io::Result<()> {
                     }
                 }
                 input::FINISH => finish(hwnd, &mut session, msg.wParam != 0),
+                input::CURSOR_SCREEN => {
+                    if let Some(s) = &mut session {
+                        s.follow_cursor(hwnd, POINT { x: msg.wParam as i32, y: msg.lParam as i32 });
+                    }
+                }
                 WM_TIMER if msg.wParam == 1 => {
                     if let Some(s) = &mut session {
                         if !input::down(VK_MENU) || !s.refresh_closed(hwnd, GetForegroundWindow()) {
                             finish(hwnd, &mut session, false);
-                        } else if s.preview.is_none() {
-                            s.show(hwnd);
+                        } else {
+                            let mut cursor = POINT::default();
+                            if GetCursorPos(&mut cursor) != 0 {
+                                s.follow_cursor(hwnd, cursor);
+                            }
+                            if s.preview.is_none() && !s.windows.is_empty() {
+                                s.show(hwnd);
+                            }
                         }
                     }
                 }
@@ -283,7 +326,9 @@ fn message_loop(hwnd: HWND) -> io::Result<()> {
                 }
             }
             if let Some(input) = &mut input {
-                input.watch_wheel(session.as_ref().is_some_and(|s| s.preview.is_some()));
+                input.watch_mouse(
+                    session.as_ref().is_some_and(|s| s.preview.is_some() || s.windows.is_empty()),
+                );
             }
         }
     }

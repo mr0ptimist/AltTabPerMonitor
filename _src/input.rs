@@ -7,6 +7,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
+    Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromPoint},
     System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
@@ -14,10 +15,12 @@ use windows_sys::Win32::{
 pub const STEP: u32 = WM_APP + 1;
 pub const NAVIGATE: u32 = WM_APP + 2;
 pub const FINISH: u32 = WM_APP + 3;
-const WATCH_WHEEL: u32 = WM_APP + 7;
+const WATCH_MOUSE: u32 = WM_APP + 7;
+pub const CURSOR_SCREEN: u32 = WM_APP + 8;
 
 thread_local! {
     static TARGET: Cell<HWND> = const { Cell::new(null_mut()) };
+    static LAST_SCREEN: Cell<HMONITOR> = const { Cell::new(null_mut()) };
     static KEYS: Cell<Shortcuts> = Cell::new(Shortcuts::default());
 }
 
@@ -143,12 +146,26 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     }
 }
 
-unsafe extern "system" fn wheel_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+pub fn notify_screen_change(target: HWND, cursor: POINT) {
     unsafe {
-        if code == HC_ACTION as i32 && wp == WM_MOUSEWHEEL as usize && KEYS.get().switching {
+        let screen = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        if LAST_SCREEN.replace(screen) != screen {
+            PostMessageW(target, CURSOR_SCREEN, cursor.x as _, cursor.y as _);
+        }
+    }
+}
+
+unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if code == HC_ACTION as i32 && KEYS.get().switching {
             let target = TARGET.get();
-            let data = (*(lp as *const MSLLHOOKSTRUCT)).mouseData;
-            if IsWindowVisible(target) != 0 && PostMessageW(target, WM_MOUSEWHEEL, data as _, 0) != 0 {
+            let event = &*(lp as *const MSLLHOOKSTRUCT);
+            if wp == WM_MOUSEMOVE as usize {
+                notify_screen_change(target, event.pt);
+            } else if wp == WM_MOUSEWHEEL as usize
+                && IsWindowVisible(target) != 0
+                && PostMessageW(target, WM_MOUSEWHEEL, event.mouseData as _, 0) != 0
+            {
                 return 1;
             }
         }
@@ -159,7 +176,7 @@ unsafe extern "system" fn wheel_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
 pub struct Input {
     id: u32,
     worker: Option<thread::JoinHandle<()>>,
-    watching_wheel: bool,
+    watching_mouse: bool,
 }
 
 impl Input {
@@ -176,33 +193,34 @@ impl Input {
                 let _ = tx.send(Err(io::Error::last_os_error()));
                 return;
             }
-            let mut wheel: HHOOK = null_mut();
+            let mut mouse: HHOOK = null_mut();
             if tx.send(Ok(GetCurrentThreadId())).is_ok() {
                 while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-                    if msg.message != WATCH_WHEEL {
+                    if msg.message != WATCH_MOUSE {
                         DispatchMessageW(&msg);
-                    } else if msg.wParam != 0 && wheel.is_null() {
-                        wheel = SetWindowsHookExW(WH_MOUSE_LL, Some(wheel_hook), module, 0);
-                    } else if msg.wParam == 0 && !wheel.is_null() {
-                        UnhookWindowsHookEx(wheel);
-                        wheel = null_mut();
+                    } else if msg.wParam != 0 && mouse.is_null() {
+                        LAST_SCREEN.set(null_mut());
+                        mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), module, 0);
+                    } else if msg.wParam == 0 && !mouse.is_null() {
+                        UnhookWindowsHookEx(mouse);
+                        mouse = null_mut();
                     }
                 }
             }
-            if !wheel.is_null() {
-                UnhookWindowsHookEx(wheel);
+            if !mouse.is_null() {
+                UnhookWindowsHookEx(mouse);
             }
             UnhookWindowsHookEx(keyboard);
         })?;
         let id = rx.recv().map_err(io::Error::other)??;
-        Ok(Self { id, worker: Some(worker), watching_wheel: false })
+        Ok(Self { id, worker: Some(worker), watching_mouse: false })
     }
 
-    pub fn watch_wheel(&mut self, visible: bool) {
-        if self.watching_wheel != visible
-            && unsafe { PostThreadMessageW(self.id, WATCH_WHEEL, visible as _, 0) } != 0
+    pub fn watch_mouse(&mut self, active: bool) {
+        if self.watching_mouse != active
+            && unsafe { PostThreadMessageW(self.id, WATCH_MOUSE, active as _, 0) } != 0
         {
-            self.watching_wheel = visible;
+            self.watching_mouse = active;
         }
     }
 }
