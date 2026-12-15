@@ -47,6 +47,10 @@
 
 ## 从源码构建
 
+更新本地源码后，双击 [BuildAndRun.bat](_bat/BuildAndRun.bat) 编译并启动。脚本只构建本地代码，不执行 Git 拉取。配套的 [Restart.ps1](_bat/Restart.ps1) 会请求管理员权限，更新本仓库的 EXE 并保留原有配置。编译失败或取消授权时，旧版继续运行。
+
+看到「编译成功」和程序路径后，按任意键关闭命令窗口。AltTabPerMonitor 会继续在系统托盘运行。若更新失败，窗口会保留错误提示，方便排查。
+
 在工具目录下使用 Rust stable（MSVC x64）、Visual Studio C++ 生成工具和 Windows SDK。
 
 ```powershell
